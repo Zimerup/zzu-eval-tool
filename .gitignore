@@ -6,3 +6,4 @@ dist/
 zzu_eval_debug/
 运行日志.txt
 *.zip
+*.exe
