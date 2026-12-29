@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""郑州大学教学评价自动填写工具（GUI + Playwright 驱动本机 Edge）。"""
+"""郑州大学教学评价自动填写工具（GUI + CDP 驱动本机 Edge / Chrome）。"""
 
 import base64
 import os
@@ -14,6 +14,14 @@ from tkinter import ttk, messagebox, scrolledtext
 BASE_URL = "https://jxpj.v.zzu.edu.cn/"
 TASK_HASH = "#/my-task/main/UnFinished"
 DEFAULT_COMMENT = "老师授课认真负责，课堂内容充实，讲解清晰易懂，课堂氛围很好，我收获很大，非常满意。"
+
+# 自绘复选框图标（18x18 PNG，透明底）：避免 clam 主题默认用 ✗ 表示“已勾选”的反直觉显示
+CB_UNCHECKED_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABkAAAASCAIAAAAhTOL3AAABjklEQVR4nN2U20sCQRTG55zZVUo0KYuIyozS0q5G14eov7nLo/gHZAkbdiHCJJKw0MoLRs0Xq3SxZjOipz72ZWfP/M6c7+wZAiCEAEBEop0gxDdBxhvo6rponebuyzUmgr3rTQTA7TKmwsOjQ32AcEpKSikiypxdbiVSfq+n2+9pHLQ1iES5Us8Xiqvz4Y3laGNFwzOIKF8obSdSSzNj64uTUrK+OsA6ze0m0z5vx0JsVOuJvdM6vvB5OzdXYlIyHCSEmIkEY+OD6Uz2WSltPptVKlcDfi9ejdMKsL/2B7qqtbpS+kbZLEmkgLZdJCInyjvri9e/FP8R5/+w0JYFgPkHwwhI5q9T0TKPbpd5W3xopoXSxZKAABOXHiqmKZ1+C/tc05FgvlCyTnJMxKx7iCTz9c3dQSYbj4YMyUqX0gAQGuxdi4d3kvvZy0Jfj09bxH25mj66CA4E5qIjTp7Y90lzdPYOz62TXLVWb5Tw+c4xTTk7MRKPhUxDOvllx318f3x8Iv7cMAghJUtu0/QXU9vJZCt4woMAAAAASUVORK5CYII="
+)
+CB_CHECKED_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAABkAAAASCAIAAAAhTOL3AAACpUlEQVR4nIWUXUgUURTHz7kzOzuzu7ObaUj1GD30IoVPfRCFFCI9CBLSg4UkYVEYQRhFRQ9RUVAgVIoG1UtYgkSkvWZRkL301MeD0AekFmr7MTs7c8+JO7OYH7N2GIaZuff+7v/8556DzAwARCAE/DeYAbHiqK5ArEBvP3pDr4uTM6Rras3CIAbLwOZt8cb6+Ao4lJKFgMGXxa7eLBFrGi4BqUkICFDyubMpcaktBcHeEbqEgHefva7erG2hriGxWvYvKVCvDOC4nEmKnqeF9TWisykhCbRlOPXh8ViRiGMa+FIZJxdcROAH962bDEmQTuCTMdf1onWpbz9nSAsURcjWYDZH3fuTj85kzh9IuT7MFahYYiWWo1jzZguxaENdg7k8764zDjaY4SgETlXyXv3HEEQMOUc9JU01VwhwXFhXLXqOpWM69r9wLj7MpSwkGQ0q65qPq+32tcO247ImQEpg4LvH07WrxOi4e+GBAoV/o1IoXUJg3uGGzUZbkMvXKXljKJ8y8XqHXb8x9mHCPz2QswwUGOHRUhYRJy18/8XrH3U6Gq2zrcnpObItbN1p/s7SiTt/ZnLqlVYElVmhlQzQfS87MSkvH0rdPGJLUipO9WU/fZfVNnqybHnlEgr8Cs8nAtRWid7nhXP3cwDqKF4ZzI+Mu6sD0HwQV8xU6TINpKBQfAlrMqJvxKlK4Ya1+sCok0kKSYsWxGMY0yuzWnaYQ6+KACiE2rYmjbeGC8Rgm4gYlFGQmKHD1CydbE4k4hhdQ0SwZ4txdF/ixy9yXPZ8KHpgxjARV6m5PpR88HwoefxtmnbVGe17LdVXomxDYtXBBMLtZ4XhN+5sjsSyicRsxrBlu9nRaCVN1Ugijz6GvTAcJlLlplhL+xebBlpGcFYr96+/9t48TfoTGXQAAAAASUVORK5CYII="
+)
 EVAL_BTN_TEXTS = {"评价", "去评价", "继续评价", "开始评价", "继续作答"}
 
 
@@ -501,6 +509,51 @@ class LoginAbort(RuntimeError):
 BROWSER_MARK_TITLE = "ZZU-EVAL-BROWSER"
 
 
+def _enable_dpi_awareness():
+    """让本进程与 Edge/Chrome 使用同一套物理像素坐标系。
+
+    默认 DPI 不敏感的 Tk 进程在 125%/150% 缩放的电脑上嵌入 DPI 敏感的 Chromium 窗口时，
+    两边的坐标会被系统虚拟化缩放，导致内嵌浏览器只按原始大小显示在左上角、无法铺满容器。
+    """
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        try:
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            ctx = ctypes.c_void_p(-4 & ((1 << (ctypes.sizeof(ctypes.c_void_p) * 8)) - 1))
+            if user32.SetProcessDpiAwarenessContext(ctx):
+                return True
+        except Exception:
+            pass
+        try:
+            if ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0:
+                return True
+        except Exception:
+            pass
+        try:
+            if user32.SetProcessDPIAware():
+                return True
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return False
+
+
+def _dpi_scale():
+    """当前系统 DPI 相对 96 的缩放倍数（用于按比例放大窗口尺寸）。"""
+    try:
+        import ctypes
+
+        dpi = ctypes.windll.user32.GetDpiForSystem()
+        if dpi and dpi > 0:
+            return max(1.0, min(3.0, dpi / 96.0))
+    except Exception:
+        pass
+    return 1.0
+
+
 def _win32_api():
     """返回声明好 argtypes 的 user32，避免 64 位下 HWND 被截断。"""
     import ctypes
@@ -517,6 +570,8 @@ def _win32_api():
     user32.GetParent.restype = wintypes.HWND
     user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
     user32.GetClientRect.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
     user32.MoveWindow.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_int,
                                   ctypes.c_int, ctypes.c_int, wintypes.BOOL]
     user32.MoveWindow.restype = wintypes.BOOL
@@ -577,6 +632,34 @@ def _win32_fit_child(hwnd, parent_hwnd):
         pass
 
 
+def _win32_ensure_fit(hwnd, parent_hwnd):
+    """仅当内嵌浏览器窗口和容器尺寸不一致时才重新铺满（定时自愈用）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = _win32_api()
+        pr = wintypes.RECT()
+        cr = wintypes.RECT()
+        wr = wintypes.RECT()
+        if not user32.GetClientRect(parent_hwnd, ctypes.byref(pr)):
+            return
+        if not user32.GetClientRect(hwnd, ctypes.byref(cr)):
+            return
+        if not user32.GetWindowRect(hwnd, ctypes.byref(wr)):
+            return
+        pw = max(200, pr.right - pr.left)
+        ph = max(150, pr.bottom - pr.top)
+        ww = wr.right - wr.left
+        wh = wr.bottom - wr.top
+        cw = cr.right - cr.left
+        ch = cr.bottom - cr.top
+        if abs(ww - pw) > 4 or abs(wh - ph) > 4 or abs(cw - pw) > 4 or abs(ch - ph) > 4:
+            user32.MoveWindow(hwnd, 0, 0, pw, ph, True)
+    except Exception:
+        pass
+
+
 def _win32_embed_window(hwnd, parent_hwnd):
     """把 Chromium 顶层窗口改造成 parent_hwnd 的子窗口。成功返回 True。"""
     try:
@@ -603,6 +686,78 @@ def _win32_embed_window(hwnd, parent_hwnd):
         return True
     except Exception:
         return False
+
+
+def _win32_is_hung(hwnd):
+    """判断窗口是否已无响应（只查询窗口状态，不会像 SendMessage 那样阻塞）。"""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+        user32.IsHungAppWindow.restype = wintypes.BOOL
+        return bool(user32.IsHungAppWindow(hwnd))
+    except Exception:
+        return False
+
+
+def _win32_detach_window(hwnd):
+    """把嵌入的浏览器窗口还原成普通独立窗口（用于内嵌后无响应时自救）。"""
+    try:
+        user32 = _win32_api()
+        GWL_STYLE = -16
+        WS_CHILD = 0x40000000
+        WS_VISIBLE = 0x10000000
+        WS_OVERLAPPEDWINDOW = 0x00CF0000
+        get_long = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        style = get_long(hwnd, GWL_STYLE)
+        set_long(hwnd, GWL_STYLE, (style & ~WS_CHILD) | WS_OVERLAPPEDWINDOW | WS_VISIBLE)
+        user32.SetParent(hwnd, None)
+        user32.MoveWindow(hwnd, 80, 60, 1120, 800, True)
+        user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        return True
+    except Exception:
+        return False
+
+
+class _Win32TaskQueue(threading.Thread):
+    """串行执行跨进程窗口操作的后台线程。
+
+    Windows 上 MoveWindow/SetParent 对别的进程窗口是同步调用，对方窗口一旦卡住，
+    调用方线程就会被永久阻塞。所以这些调用绝不能放在 Tk 主线程里做。
+    """
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self._q = queue.Queue()
+
+    def submit(self, fn, *args):
+        self._q.put((fn, args))
+
+    def run(self):
+        while True:
+            fn, args = self._q.get()
+            try:
+                fn(*args)
+            except Exception:
+                pass
+
+
+_win32_tasks = None
+_win32_tasks_lock = threading.Lock()
+
+
+def _win32_async(fn, *args):
+    """把窗口操作投递到后台线程，调用方立即返回，绝不阻塞界面。"""
+    global _win32_tasks
+    with _win32_tasks_lock:
+        if _win32_tasks is None or not _win32_tasks.is_alive():
+            _win32_tasks = _Win32TaskQueue()
+            _win32_tasks.start()
+        tasks = _win32_tasks
+    tasks.submit(fn, *args)
 
 
 class EvalWorker(threading.Thread):
@@ -632,6 +787,7 @@ class EvalWorker(threading.Thread):
         self.browser = None
         self.context = None
         self.pw = None
+        self.pages = []
 
     def submit_captcha(self, code):
         with self.cap_lock:
@@ -653,20 +809,13 @@ class EvalWorker(threading.Thread):
 
     def close_browser(self):
         try:
-            if self.context:
-                self.context.close()
-        except Exception:
-            pass
-        try:
             if self.browser:
                 self.browser.close()
         except Exception:
             pass
-        try:
-            if self.pw:
-                self.pw.stop()
-        except Exception:
-            pass
+        self.browser = None
+        self.context = None
+        self.pw = None
 
     def _sleep(self, seconds):
         end = time.time() + seconds
@@ -676,38 +825,26 @@ class EvalWorker(threading.Thread):
             time.sleep(min(0.3, max(0.05, end - time.time())))
 
     def _launch_browser(self):
-        from playwright.sync_api import sync_playwright
-        self.pw = sync_playwright().start()
-        last_err = None
+        from cdp_driver import CDPBrowser
+
         # 不用 --start-maximized：最大化会整屏遮住工具窗口
         if self.embed_parent_hwnd:
             win_args = ["--window-position=0,0", "--window-size=1200,860"]
         else:
             win_args = ["--window-position=60,30", "--window-size=1280,880"]
-        for channel in ("msedge", "chrome", None):
-            try:
-                kwargs = dict(
-                    headless=False,
-                    args=win_args + [
-                        "--disable-blink-features=AutomationControlled",
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                    ],
-                    ignore_default_args=["--enable-automation"],
-                )
-                if channel:
-                    kwargs["channel"] = channel
-                self.browser = self.pw.chromium.launch(**kwargs)
-                break
-            except Exception as e:
-                last_err = e
+        last_err = None
+        try:
+            self.browser = CDPBrowser(window_args=win_args).start()
+        except Exception as e:
+            last_err = e
+            self.browser = None
         if not self.browser:
             raise RuntimeError(f"未能启动 Edge/Chrome 浏览器：{last_err}")
-        self.context = self.browser.new_context(no_viewport=True)
-        page = self.context.new_page()
-        # 若页面弹出新标签页答题，自动切换过去
-        self.pages = [page]
-        self.context.on("page", lambda p: self.pages.append(p))
+        self.context = None
+        self.pages = self.browser.pages
+        if not self.pages:
+            raise RuntimeError("Edge/Chrome 已启动但没有可用页面。")
+        page = self.pages[0]
         if self.embed_parent_hwnd:
             self._embed_browser_window(page)
         return page
@@ -727,13 +864,31 @@ class EvalWorker(threading.Thread):
             self.log_cb("未能定位浏览器窗口，已改为独立窗口显示（已取消全屏，不会再挡住工具窗口）。")
             self.extra_cb("embed_failed", "未找到浏览器窗口句柄")
             return
-        # 嵌入前先让浏览器窗口铺满父容器；嵌入后再校正一次
-        user32 = None
-        try:
-            user32 = _win32_api()
-        except Exception:
-            pass
-        if _win32_embed_window(hwnd, self.embed_parent_hwnd):
+        # 浏览器刚启动时窗口还没初始化完，此时 reparent 容易把 Chromium 的界面线程挂住，
+        # 先等它稳定并确认能正常响应，再嵌入。
+        self._sleep(1.0)
+        if _win32_is_hung(hwnd):
+            self._sleep(1.5)
+        if _win32_is_hung(hwnd):
+            self.log_cb("浏览器窗口暂时无响应，已改为独立窗口显示（不会卡住工具界面）。")
+            self.extra_cb("embed_failed", "浏览器窗口未响应")
+            return
+        # SetParent 也是同步跨进程调用：放到子线程里执行并限时等待，
+        # 万一浏览器窗口在嵌入瞬间卡住，也只放弃嵌入，不会拖住整个工具。
+        result = {}
+
+        def _do_embed():
+            result["ok"] = _win32_embed_window(hwnd, self.embed_parent_hwnd)
+
+        t = threading.Thread(target=_do_embed, daemon=True)
+        t.start()
+        t.join(6.0)
+        if t.is_alive():
+            _win32_async(_win32_detach_window, hwnd)
+            self.log_cb("嵌入浏览器时窗口无响应，已改为独立窗口显示（不会卡住工具界面）。")
+            self.extra_cb("embed_failed", "SetParent 超时")
+            return
+        if result.get("ok"):
             self.embedded_hwnd = hwnd
             self.log_cb("浏览器已嵌入工具窗口内显示。")
             self.extra_cb("embedded", hwnd)
@@ -741,22 +896,39 @@ class EvalWorker(threading.Thread):
             for _ in range(2):
                 try:
                     self._sleep(0.35)
-                    if user32:
-                        _win32_fit_child(hwnd, self.embed_parent_hwnd)
+                    _win32_async(_win32_fit_child, hwnd, self.embed_parent_hwnd)
                 except Exception:
                     break
+            threading.Thread(target=self._watch_embedded, args=(hwnd,), daemon=True).start()
         else:
             self.log_cb("嵌入浏览器失败，已改为独立窗口显示（已取消全屏，不会再挡住工具窗口）。")
             self.extra_cb("embed_failed", "SetParent 失败")
 
+    def _watch_embedded(self, hwnd):
+        """盯着内嵌的浏览器窗口：尺寸不对就重新铺满，长时间无响应就还原成独立窗口。"""
+        hung_since = None
+        while not self.stop_event.is_set():
+            time.sleep(1.5)
+            if self.embedded_hwnd != hwnd:
+                return
+            if _win32_is_hung(hwnd):
+                hung_since = hung_since or time.time()
+                if time.time() - hung_since >= 8:
+                    self.embedded_hwnd = None
+                    _win32_detach_window(hwnd)
+                    self.log_cb("内嵌的浏览器窗口长时间无响应，已自动切换为独立窗口显示，请直接在独立浏览器窗口中操作。")
+                    self.extra_cb("embed_lost", "浏览器窗口无响应")
+                    return
+            else:
+                hung_since = None
+                # 有些电脑上 Chromium 会在嵌入后自己改回原始尺寸，导致只显示左上角一部分，这里定时自愈
+                _win32_async(_win32_ensure_fit, hwnd, self.embed_parent_hwnd)
+
     def _active_page(self, current):
-        open_pages = []
-        for p in self.pages:
-            try:
-                if not p.is_closed():
-                    open_pages.append(p)
-            except Exception:
-                pass
+        try:
+            open_pages = list(self.browser.pages) if self.browser else []
+        except Exception:
+            open_pages = []
         if not open_pages:
             raise RuntimeError("浏览器窗口已被关闭。")
         return open_pages[-1]
@@ -1311,9 +1483,10 @@ class EvalWorker(threading.Thread):
 
     def run(self):
         try:
-            from playwright.sync_api import Error as PWError  # noqa: F401
+            import websocket  # noqa: F401
+            from cdp_driver import CDPBrowser  # noqa: F401
         except ImportError:
-            self.done_cb(False, "未安装 playwright，请先运行 pip install playwright，或使用启动脚本自动安装。")
+            self.done_cb(False, "缺少 websocket-client 依赖，请先运行 pip install websocket-client，或使用启动脚本自动安装。")
             return
         page = None
         try:
@@ -1512,10 +1685,14 @@ class EvalApp:
         self.root.title("郑州大学教学评价自动填写工具")
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        win_w = max(940, min(1500, sw - 100))
-        win_h = max(560, min(1010, sh - 70))
+        # 进程已按物理像素工作：窗口尺寸按 DPI 等比放大，保证在 125%/150% 缩放的电脑上观感一致
+        s = _dpi_scale()
+        logical_sw = sw / s
+        logical_sh = sh / s
+        win_w = int(max(940, min(1500, logical_sw - 100)) * s)
+        win_h = int(max(560, min(1010, logical_sh - 70)) * s)
         self.root.geometry(f"{win_w}x{win_h}")
-        self.root.minsize(900, 540)
+        self.root.minsize(int(900 * s), int(540 * s))
         self.worker = None
         self.msg_queue = queue.Queue()
         self._captcha_photo = None
@@ -1527,17 +1704,129 @@ class EvalApp:
         self.root.after(150, self._poll_queue)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    BG = "#f3f6fb"
+    CARD = "#ffffff"
+    BORDER = "#d8e0ee"
+    TEXT = "#1f2937"
+    MUTED = "#6b7280"
+    ACCENT = "#2563eb"
+    ACCENT_DARK = "#1d4ed8"
+    SEND_BG = "#eef2f9"
+    SEND_FLASH = "#ffeb3b"
+
+    def _init_style(self):
+        """用 ttk clam 主题 + 统一配色做现代化扁平风格（零额外依赖，不影响体积）。"""
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        BG, CARD, BORDER, TEXT, MUTED, ACCENT = (
+            self.BG, self.CARD, self.BORDER, self.TEXT, self.MUTED, self.ACCENT
+        )
+        self.root.configure(bg=BG)
+        self.root.option_add("*TCombobox*Listbox.font", ("微软雅黑", 10))
+        self.root.option_add("*TCombobox*Listbox.background", "#ffffff")
+        self.root.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
+        style.configure(".", background=BG, foreground=TEXT, font=("微软雅黑", 10))
+        style.configure("TFrame", background=BG)
+        style.configure("TLabelframe", background=CARD, bordercolor=BORDER, borderwidth=1, relief="solid")
+        style.configure("TLabelframe.Label", background=CARD, foreground="#334155", font=("微软雅黑", 10, "bold"))
+        style.configure("TLabel", background=CARD, foreground=TEXT)
+        style.configure("Note.TLabel", background=BG, foreground=MUTED, font=("微软雅黑", 9))
+        style.configure("Status.TLabel", background=BG, foreground=ACCENT, font=("微软雅黑", 10, "bold"))
+        style.configure(
+            "TEntry", fieldbackground="#ffffff", bordercolor=BORDER, lightcolor=BORDER,
+            darkcolor=BORDER, padding=5, insertcolor=TEXT,
+        )
+        style.map(
+            "TEntry",
+            bordercolor=[("focus", ACCENT)], lightcolor=[("focus", ACCENT)], darkcolor=[("focus", ACCENT)],
+        )
+        style.configure(
+            "TCombobox", fieldbackground="#ffffff", background="#eef2f9",
+            bordercolor=BORDER, arrowcolor="#475569", padding=4,
+        )
+        style.map(
+            "TCombobox",
+            fieldbackground=[("readonly", "#ffffff")],
+            bordercolor=[("focus", ACCENT)],
+            selectbackground=[("readonly", "#ffffff")],
+            selectforeground=[("readonly", TEXT)],
+        )
+        style.configure("TCheckbutton", background=CARD, foreground=TEXT)
+        style.map("TCheckbutton", background=[("active", CARD)])
+        # 自绘复选框：未选中为灰边白底方块，选中为蓝底白勾（clam 默认用 ✗ 表示选中，容易误解）
+        self._cb_img_un = tk.PhotoImage(data=CB_UNCHECKED_B64)
+        self._cb_img_on = tk.PhotoImage(data=CB_CHECKED_B64)
+        style.element_create(
+            "Modern.Checkbutton.indicator", "image", self._cb_img_un,
+            ("selected", self._cb_img_on), ("disabled", self._cb_img_un),
+        )
+        style.layout("Modern.TCheckbutton", [
+            ("Checkbutton.padding", {"sticky": "nswe", "children": [
+                ("Modern.Checkbutton.indicator", {"side": "left", "sticky": ""}),
+                ("Checkbutton.focus", {"side": "left", "sticky": "w", "children": [
+                    ("Checkbutton.label", {"sticky": "nswe"}),
+                ]}),
+            ]}),
+        ])
+        style.configure("Modern.TCheckbutton", background=CARD, foreground=TEXT, padding=(2, 4))
+        style.map(
+            "Modern.TCheckbutton",
+            background=[("active", CARD)],
+            foreground=[("disabled", "#9aa4b2")],
+        )
+        style.configure(
+            "Vertical.TScrollbar", background="#cbd5e1", troughcolor="#eef2f8",
+            bordercolor="#eef2f8", arrowcolor="#64748b",
+        )
+        style.configure(
+            "Secondary.TButton", background="#e8eef9", foreground="#24344d",
+            font=("微软雅黑", 10), padding=(12, 6), borderwidth=0, focusthickness=0,
+        )
+        style.map(
+            "Secondary.TButton",
+            background=[("disabled", "#f1f4fa"), ("pressed", "#c7d7f5"), ("active", "#d7e3f8")],
+            foreground=[("disabled", "#a6b0bf")],
+        )
+        style.configure(
+            "Accent.TButton", background=ACCENT, foreground="#ffffff",
+            font=("微软雅黑", 9, "bold"), padding=(10, 5), borderwidth=0, focusthickness=0,
+        )
+        style.map(
+            "Accent.TButton",
+            background=[("active", self.ACCENT_DARK), ("pressed", "#1e40af"), ("disabled", "#a9c1f2")],
+            foreground=[("disabled", "#eef3ff")],
+        )
+        style.configure(
+            "Start.TButton", background="#2563eb", foreground="#ffffff",
+            font=("微软雅黑", 15, "bold"), padding=(18, 14), borderwidth=0, focusthickness=0,
+        )
+        style.map(
+            "Start.TButton",
+            background=[("disabled", "#9db8ee"), ("pressed", "#1e40af"), ("active", "#1d4ed8")],
+            foreground=[("disabled", "#eef4ff")],
+        )
+
     def _build_ui(self):
-        pad = {"padx": 12, "pady": 5}
-        main = ttk.Frame(self.root, padding=10)
+        self._init_style()
+        main = ttk.Frame(self.root, padding=12)
         main.pack(fill="both", expand=True)
 
-        title = ttk.Label(main, text="郑州大学教学评价自动填写工具", font=("微软雅黑", 15, "bold"))
-        title.pack(anchor="w", pady=(0, 4))
-        tip = ttk.Label(main, text="登录 https://jxpj.v.zzu.edu.cn/ ｜ 单选题默认全选“非常同意”，意见建议填写下方通用评价", foreground="#555")
-        tip.pack(anchor="w", pady=(0, 8))
+        # 顶部标题栏（深蓝横幅）
+        header = tk.Frame(main, bg="#1e40af", padx=16, pady=10)
+        header.pack(fill="x", pady=(0, 10))
+        tk.Label(
+            header, text="郑州大学教学评价自动填写工具", bg="#1e40af", fg="#ffffff",
+            font=("微软雅黑", 15, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            header, text="登录 https://jxpj.v.zzu.edu.cn/ ｜ 单选题默认全选“非常同意” ｜ 意见建议自动填写下方通用评价",
+            bg="#1e40af", fg="#c7d7fe", font=("微软雅黑", 9),
+        ).pack(anchor="w", pady=(2, 0))
 
-        # 上半部分左右分栏：左侧表单+验证码，右侧运行日志（利用右侧空白）
+        # 上半部分左右分栏：左侧表单+验证码，右侧运行日志
         top = ttk.Frame(main)
         top.pack(fill="x")
         left = ttk.Frame(top)
@@ -1545,24 +1834,24 @@ class EvalApp:
         right = ttk.Frame(top)
         right.pack(side="left", fill="both", expand=True, padx=(10, 0))
 
-        form = ttk.LabelFrame(left, text="账号与评价内容", padding=8)
+        form = ttk.LabelFrame(left, text=" 账号与评价内容 ", padding=(10, 8))
         form.pack(fill="x")
         self.form = form
 
         ttk.Label(form, text="学号 / 账户：").grid(row=0, column=0, sticky="w", padx=4, pady=6)
         self.var_user = tk.StringVar()
-        ttk.Entry(form, textvariable=self.var_user, width=34).grid(row=0, column=1, sticky="w", padx=4, pady=6)
+        ttk.Entry(form, textvariable=self.var_user, width=32).grid(row=0, column=1, sticky="w", padx=4, pady=6)
 
-        ttk.Label(form, text="统一身份认证密码：").grid(row=0, column=2, sticky="w", padx=(20, 4), pady=6)
+        ttk.Label(form, text="统一身份认证密码：").grid(row=0, column=2, sticky="w", padx=(18, 4), pady=6)
         self.var_pwd = tk.StringVar()
-        self.pwd_entry = ttk.Entry(form, textvariable=self.var_pwd, show="●", width=24)
+        self.pwd_entry = ttk.Entry(form, textvariable=self.var_pwd, show="●", width=22)
         self.pwd_entry.grid(row=0, column=3, sticky="w", padx=4, pady=6)
         self.var_pwd.trace_add("write", lambda *a: self._check_pwd_input())
 
         self.var_show_pwd = tk.BooleanVar(value=False)
         def toggle_pwd():
             self.pwd_entry.config(show="" if self.var_show_pwd.get() else "●")
-        ttk.Checkbutton(form, text="显示", variable=self.var_show_pwd, command=toggle_pwd).grid(row=0, column=4, padx=4)
+        ttk.Checkbutton(form, text="显示", variable=self.var_show_pwd, command=toggle_pwd, style="Modern.TCheckbutton").grid(row=0, column=4, padx=4)
 
         ttk.Label(form, text="默认全部选择该选项：").grid(row=1, column=0, sticky="w", padx=4, pady=6)
         self.var_option = tk.StringVar(value="非常同意")
@@ -1576,15 +1865,20 @@ class EvalApp:
         self.cmb_option.grid(row=1, column=1, sticky="w", padx=4, pady=6)
 
         ttk.Label(form, text="“我对本门课程或老师的建议是”内容：").grid(row=2, column=0, sticky="nw", padx=4, pady=6)
-        self.txt_comment = tk.Text(form, width=52, height=3, font=("微软雅黑", 10))
+        self.txt_comment = tk.Text(
+            form, width=52, height=3, font=("微软雅黑", 10),
+            bg="#ffffff", fg=self.TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=self.BORDER, highlightcolor=self.ACCENT,
+            padx=8, pady=6, insertbackground=self.TEXT,
+        )
         self.txt_comment.insert("1.0", DEFAULT_COMMENT)
         self.txt_comment.grid(row=2, column=1, columnspan=4, sticky="w", padx=4, pady=6)
 
         self.var_auto = tk.BooleanVar(value=True)
-        ttk.Checkbutton(form, text="自动提交问卷（取消勾选则只填好，由你在浏览器里手动核对并提交；提交后工具也会自动接着处理下一份）", variable=self.var_auto).grid(
+        ttk.Checkbutton(form, text="自动提交问卷（取消勾选则只填好，由你在浏览器里手动核对并提交；提交后工具也会自动接着处理下一份）", variable=self.var_auto, style="Modern.TCheckbutton").grid(
             row=3, column=1, columnspan=4, sticky="w", padx=4, pady=(2, 6)
         )
-        self.lbl_pwd_hint = ttk.Label(form, text="", foreground="#c62828")
+        self.lbl_pwd_hint = ttk.Label(form, text="", foreground="#dc2626")
         self.lbl_pwd_hint.grid(row=5, column=0, columnspan=5, sticky="w", padx=4, pady=(0, 2))
 
         self.var_embed = tk.BooleanVar(value=True)
@@ -1592,62 +1886,83 @@ class EvalApp:
             form,
             text="在工具窗口内显示浏览器（推荐；取消勾选则用独立窗口，且不会全屏遮挡工具）",
             variable=self.var_embed,
+            style="Modern.TCheckbutton",
         ).grid(row=6, column=1, columnspan=4, sticky="w", padx=4, pady=(0, 4))
 
-        cap_frame = ttk.LabelFrame(left, text="验证码（若登录时出现安全验证/图形验证码，可直接在此处输入）", padding=6)
+        cap_frame = ttk.LabelFrame(left, text=" 验证码（若登录时出现安全验证/图形验证码，可直接在此处输入） ", padding=(10, 8))
         cap_frame.pack(fill="x", pady=(8, 0))
         self.cap_frame = cap_frame
+        cap_frame.columnconfigure(5, weight=1)
+        cap_frame.rowconfigure(0, weight=1)
+        cap_frame.rowconfigure(1, weight=1)
         ttk.Label(cap_frame, text="验证码：").grid(row=0, column=0, sticky="w", padx=(2, 4))
         self.var_captcha = tk.StringVar()
         self.entry_captcha = ttk.Entry(cap_frame, textvariable=self.var_captcha, width=14, font=("微软雅黑", 11))
-        self.entry_captcha.grid(row=0, column=1, sticky="w", padx=4)
+        self.entry_captcha.grid(row=0, column=1, sticky="w", padx=4, pady=(2, 0))
         self.entry_captcha.bind("<Return>", lambda e: self._on_submit_captcha())
-        ttk.Button(cap_frame, text="提交验证码并登录", command=self._on_submit_captcha).grid(row=0, column=2, padx=6)
+        ttk.Button(cap_frame, text="提交验证码并登录", command=self._on_submit_captcha, style="Accent.TButton").grid(
+            row=0, column=2, padx=6, pady=(2, 0)
+        )
         # 用 tk.Button 便于“需要验证码时标黄闪烁”
         self.btn_send_code = tk.Button(
             cap_frame,
             text="获取验证码(短信)",
             command=self._on_send_code,
-            bg="#f0f0f0",
-            activebackground="#ffeb3b",
-            relief="groove",
-            padx=8,
+            bg=self.SEND_BG,
+            activebackground=self.SEND_FLASH,
+            fg=self.TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground="#cbd5e1",
+            padx=10,
+            pady=4,
+            font=("微软雅黑", 9),
             cursor="hand2",
         )
-        self.btn_send_code.grid(row=0, column=3, padx=4)
-        ttk.Button(cap_frame, text="换一张", command=self._on_refresh_captcha).grid(row=0, column=4, padx=4)
-        self.captcha_img_label = ttk.Label(cap_frame, text="出现图形验证码时会自动同步显示图片", foreground="#777")
+        self.btn_send_code.grid(row=0, column=3, padx=4, pady=(2, 0))
+        ttk.Button(cap_frame, text="换一张", command=self._on_refresh_captcha, style="Secondary.TButton").grid(
+            row=0, column=4, padx=4, pady=(2, 0)
+        )
+        self.captcha_img_label = ttk.Label(cap_frame, text="出现图形验证码时会自动同步显示图片", foreground="#94a3b8")
         self.captcha_img_label.grid(row=1, column=0, columnspan=4, sticky="w", pady=(6, 2), padx=4)
+        # 开始按钮：放在验证码右侧空白处，尽量大且醒目
+        self.btn_start = ttk.Button(
+            cap_frame, text="▶ 开始自动评价", command=self._on_start, style="Start.TButton", cursor="hand2"
+        )
+        self.btn_start.grid(row=0, column=5, rowspan=2, sticky="nsew", padx=(14, 2), pady=2)
 
         btns = ttk.Frame(main)
-        btns.pack(fill="x", pady=8)
-        self.btn_start = ttk.Button(btns, text="开始自动评价", command=self._on_start)
-        self.btn_start.pack(side="left", padx=(0, 8))
-        self.btn_stop = ttk.Button(btns, text="停止", command=self._on_stop, state="disabled")
-        self.btn_stop.pack(side="left", padx=8)
-        self.btn_next = ttk.Button(btns, text="继续下一份", command=self._on_next, state="disabled")
-        self.btn_next.pack(side="left", padx=8)
-        self.btn_big = ttk.Button(btns, text="放大浏览器区", command=self._toggle_browser_big)
-        self.btn_big.pack(side="left", padx=8)
+        btns.pack(fill="x", pady=(8, 6))
+        self.btn_stop = ttk.Button(btns, text="■ 停止", command=self._on_stop, state="disabled", style="Secondary.TButton")
+        self.btn_stop.pack(side="left", padx=(0, 8))
+        self.btn_next = ttk.Button(btns, text="继续下一份", command=self._on_next, state="disabled", style="Secondary.TButton")
+        self.btn_next.pack(side="left", padx=(0, 8))
+        self.btn_big = ttk.Button(btns, text="放大浏览器区", command=self._toggle_browser_big, style="Secondary.TButton")
+        self.btn_big.pack(side="left")
         self.var_status = tk.StringVar(value="就绪")
-        ttk.Label(btns, textvariable=self.var_status, foreground="#1a73e8").pack(side="left", padx=16)
+        ttk.Label(btns, textvariable=self.var_status, style="Status.TLabel").pack(side="left", padx=16)
 
-        log_frame = ttk.LabelFrame(right, text="运行日志", padding=6)
+        log_frame = ttk.LabelFrame(right, text=" 运行日志 ", padding=(8, 6))
         log_frame.pack(fill="both", expand=True)
         self.log_frame = log_frame
-        self.txt_log = scrolledtext.ScrolledText(log_frame, state="disabled", height=6, font=("Consolas", 10), wrap="word")
+        self.txt_log = scrolledtext.ScrolledText(
+            log_frame, state="disabled", height=6, font=("Consolas", 10), wrap="word",
+            bg="#0f172a", fg="#e2e8f0", insertbackground="#e2e8f0", selectbackground="#334155",
+            relief="flat", bd=0, padx=10, pady=8,
+        )
         self.txt_log.pack(fill="both", expand=True)
 
-        browser_frame = ttk.LabelFrame(main, text="浏览器（内嵌显示，可直接在此操作）", padding=4)
+        browser_frame = ttk.LabelFrame(main, text=" 浏览器（内嵌显示，可直接在此操作） ", padding=6)
         browser_frame.pack(fill="both", expand=True, pady=(2, 4))
         self.browser_frame = browser_frame
-        self.browser_host = tk.Frame(browser_frame, bg="#eceff1")
+        self.browser_host = tk.Frame(browser_frame, bg="#e8eef7")
         self.browser_host.pack(fill="both", expand=True)
         self.browser_hint = tk.Label(
             self.browser_host,
-            text="点击【开始自动评价】后，浏览器会显示在这个区域",
-            bg="#eceff1",
-            fg="#78909c",
+            text="点击【▶ 开始自动评价】后，浏览器会显示在这个区域",
+            bg="#e8eef7",
+            fg="#8a97ab",
             font=("微软雅黑", 11),
         )
         self.browser_hint.place(relx=0.5, rely=0.5, anchor="center")
@@ -1656,8 +1971,8 @@ class EvalApp:
         note = ttk.Label(
             main,
             text="说明：密码仅用于登录，不写入任何文件；密码只能包含英文字母、数字和半角符号（不支持中文/全角字符/空格）。运行日志仅显示在窗口中，不写入文件。",
-            foreground="#777",
-            wraplength=700,
+            style="Note.TLabel",
+            wraplength=760,
         )
         note.pack(anchor="w")
         self.note = note
@@ -1688,9 +2003,9 @@ class EvalApp:
             self._flash_job = None
         seq = []
         for _ in range(times):
-            seq += ["#ffeb3b", "#f0f0f0"]
-        highlight = "#ffeb3b"
-        normal = "#f0f0f0"
+            seq += [self.SEND_FLASH, self.SEND_BG]
+        highlight = self.SEND_FLASH
+        normal = self.SEND_BG
 
         def step(i=0):
             if i >= len(seq):
@@ -1710,7 +2025,7 @@ class EvalApp:
                 pass
             self._flash_job = None
         try:
-            self.btn_send_code.configure(bg="#f0f0f0")
+            self.btn_send_code.configure(bg=self.SEND_BG)
         except Exception:
             pass
 
@@ -1754,6 +2069,14 @@ class EvalApp:
                     self._do_resize_embedded()
                 elif kind == "embed_failed":
                     self._log(f"浏览器未嵌入：{payload}。已改用独立窗口显示（不会全屏遮挡）。")
+                elif kind == "embed_lost":
+                    self.browser_hwnd = None
+                    self._log(f"{payload}，已切换为独立窗口显示。")
+                    self.browser_hint.configure(text="浏览器已切换为独立窗口显示，请使用弹出的浏览器窗口")
+                    try:
+                        self.browser_hint.place(relx=0.5, rely=0.5, anchor="center")
+                    except Exception:
+                        pass
                 elif kind == "done":
                     ok, msg = payload
                     self.btn_start.configure(state="normal")
@@ -1784,7 +2107,8 @@ class EvalApp:
     def _do_resize_embedded(self):
         self._resize_job = None
         if self.browser_hwnd:
-            _win32_fit_child(self.browser_hwnd, self.browser_host.winfo_id())
+            # 跨进程 MoveWindow 是同步调用，浏览器卡住时会阻塞调用线程，必须放到后台线程执行
+            _win32_async(_win32_fit_child, self.browser_hwnd, self.browser_host.winfo_id())
 
     def _invalid_pwd_chars(self, pwd):
         """返回密码中不符合“英文字母、数字和半角符号”的字符列表（去重）。"""
@@ -1841,6 +2165,7 @@ class EvalApp:
         self.msg_queue.put(("captcha_clear", None))
         self.browser_hwnd = None
         try:
+            self.browser_hint.configure(text="点击【▶ 开始自动评价】后，浏览器会显示在这个区域")
             self.browser_hint.place(relx=0.5, rely=0.5, anchor="center")
         except Exception:
             pass
@@ -1905,14 +2230,21 @@ class EvalApp:
             self.worker.resume_manual()
 
     def _on_close(self):
-        if self.worker:
-            self.worker.stop()
-            self.worker.close_browser()
+        worker = self.worker
+        if worker:
+            try:
+                worker.stop()
+            except Exception:
+                pass
+            # 关闭浏览器可能需要等待 CDP 响应，放后台线程并限时等待，避免关窗口时卡住
+            t = threading.Thread(target=worker.close_browser, daemon=True)
+            t.start()
+            t.join(3.0)
         self.root.destroy()
 
 
 def _selftest():
-    """打包自检：验证 Tk 与 Playwright/Edge 在冻结环境里可用，结果写入 TEMP\\zzu_selftest.txt。"""
+    """打包自检：验证 Tk 与 Edge/Chrome CDP 在冻结环境里可用，结果写入 TEMP\\zzu_selftest.txt。"""
     out = os.path.join(os.environ.get("TEMP", "."), "zzu_selftest.txt")
     lines = []
     try:
@@ -1923,22 +2255,16 @@ def _selftest():
     except Exception as e:
         lines.append("tk: FAIL " + repr(e))
     try:
-        from playwright.sync_api import sync_playwright
+        from cdp_driver import CDPBrowser
 
-        with sync_playwright() as p:
-            b = p.chromium.launch(
-                channel="msedge",
-                headless=True,
-                args=["--disable-blink-features=AutomationControlled"],
-                ignore_default_args=["--enable-automation"],
-            )
-            pg = b.new_page()
-            pg.goto("https://example.com/", wait_until="domcontentloaded", timeout=30000)
-            lines.append("playwright: ok | title=" + pg.title())
-            b.close()
+        br = CDPBrowser(window_args=["--window-position=0,0", "--window-size=1000,700"]).start()
+        page = br.pages[0]
+        page.goto("https://example.com/", timeout=30000)
+        lines.append("cdp(%s): ok | title=%s" % (br.browser_name.lower(), page.title()))
+        br.close()
         lines.append("RESULT=OK")
     except Exception as e:
-        lines.append("playwright: FAIL " + repr(e))
+        lines.append("cdp: FAIL " + repr(e))
         lines.append("RESULT=FAIL")
     try:
         with open(out, "w", encoding="utf-8") as f:
@@ -1974,6 +2300,8 @@ def _apply_frozen_tcl_paths():
 
 
 def main():
+    # 必须在创建任何窗口前声明 DPI 感知，否则高缩放屏幕上内嵌浏览器无法正确铺满
+    _enable_dpi_awareness()
     if "--selftest" in sys.argv:
         _selftest()
         return
