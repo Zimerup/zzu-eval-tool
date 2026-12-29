@@ -10,12 +10,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
-python -c "import playwright" >nul 2>&1
+python -c "import websocket" >nul 2>&1
 if errorlevel 1 (
-    echo 首次运行，正在安装 playwright 依赖（无需下载浏览器，直接使用本机 Edge）...
-    python -m pip install -i https://pypi.org/simple playwright
+    echo 首次运行，正在安装 websocket-client 依赖（直接使用本机 Edge/Chrome，无需下载浏览器内核）...
+    python -m pip install -i https://pypi.org/simple websocket-client
     if errorlevel 1 (
-        python -m pip install playwright
+        python -m pip install websocket-client
     )
 )
 
